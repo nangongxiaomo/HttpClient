@@ -1,0 +1,56 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: github.repository == 'nangongxiaomo/HttpClient' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: npm-${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+
+      - name: Check release version
+        id: release
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          version="${RELEASE_TAG#v}"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Expected a stable release tag like v1.2.3 or 1.2.3"
+            exit 1
+          fi
+          published=$(npm view fetchstride versions --json --prefer-online |
+            jq -r --arg version "$version" 'index($version) != null')
+          if [[ "$published" == true ]]; then
+            echo "::notice::fetchstride@$version is already published. Skipping."
+            exit 0
+          fi
+          npm version "$version" --no-git-tag-version --allow-same-version --ignore-scripts
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install, build and test
+        if: steps.release.outputs.version
+        run: |
+          npm ci --ignore-scripts
+          npm test
+
+      - name: Publish tested build via npm trusted publishing
+        if: steps.release.outputs.version
+        run: npm publish --access public --provenance --ignore-scripts

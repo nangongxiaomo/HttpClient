@@ -1,7 +1,7 @@
 {
   "name": "fetchstride",
   "version": "1.0.0",
-  "description": "A zero-dependency TypeScript HTTP client for browsers with upload and download progress, timeouts, and cancellation.",
+  "description": "A zero-dependency TypeScript HTTP client for browsers with seamless TanStack Query integration, upload and download progress, timeouts, and cancellation.",
   "type": "module",
   "main": "./dist/HttpClient.js",
   "types": "./dist/HttpClient.d.ts",
