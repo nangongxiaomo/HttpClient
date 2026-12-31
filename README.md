@@ -25,6 +25,10 @@ export const http = createHttpClient({
 })
 ```
 
+默认仅向客户端 `baseURL`（或 `getBaseURL()`）对应的来源发送认证头。使用相对地址时，以当前页面来源为准。若还需向其他服务发送认证头，在创建实例时设置 `trustedOrigins: ['https://files.example.com']`，只填写协议、主机和端口。
+
+发送前会过滤不受信任目标的 `Authorization`、`Proxy-Authorization`、`Cookie`、`X-Api-Key` 和 `X-Auth-Token`，包括拦截器写入的这些头。请求级 `baseURL` 不会扩大信任范围。此检查针对初始请求地址。使用自定义密钥头时，应避免跨来源重定向。浏览器自动携带的 Cookie 由 `credentials` 及浏览器策略控制。
+
 ### 发送请求
 
 ```ts
@@ -75,8 +79,9 @@ link.click()
 setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 ```
 
-- 上传使用 POST，支持 FormData、File 和 Blob。发送 FormData 时让浏览器生成 Content-Type。进度达到 100% 后仍需等待请求返回。
-- 下载使用 GET。优先读取 Content-Disposition 中的文件名，缺失时使用 `filename` 或 URL 末段。跨域时请在服务端暴露 Content-Disposition。可用 `validateDownload: blob => blob.type === 'application/pdf'` 自定义校验，替代内置 JSON 错误检测。
+- 上传使用 POST，支持 FormData、File 和 Blob。发送 FormData 时让浏览器生成 Content-Type。直接发送 File 或 Blob 时，Content-Type 优先使用请求中指定的值，其次是文件的非空 MIME 类型，最后使用实例默认值。进度达到 100% 后仍需等待请求返回。
+- 下载使用 GET。优先读取 Content-Disposition 中的文件名，缺失时使用 `filename` 或 URL 末段。跨域时请在服务端暴露 Content-Disposition。默认拦截 HTML 页面和 `application/problem+json`，并检查 1 MiB 以内的 JSON 错误响应，包括标成二进制、前 512 字节能识别出 JSON 对象的文件。仅出现 `error` 字段不会触发错误。
+- 需要下载 HTML 或使用其他业务规则时，传入 `validateDownload` 替代内置检测。例如 `validateDownload: blob => blob.type.startsWith('text/html')` 只允许 HTML。返回 false 会抛出 BUSINESS 错误。
 - `loaded`、`total`、`bytes` 分别为累计、总计和本次新增字节数。`rate` 为字节/秒，`estimated` 为剩余秒数。总大小未知时 `total`、`percent` 和 `estimated` 为 undefined。进度默认每 250 毫秒最多通知一次，首尾进度及时通知。设置 `progressInterval: 0` 可关闭节流。
 - `timeout` 限制总耗时，默认 10 秒。`idleTimeout` 限制传输停滞时间，默认关闭。两者以毫秒计，0 表示关闭。上传完毕后等待服务端返回响应头的时间只受总超时限制。
 - 有请求体且启用上传进度或空闲超时时使用 XMLHttpRequest，此时不能同时使用自定义 fetcher、禁止重定向或 `credentials: 'omit'`。

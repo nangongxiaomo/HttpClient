@@ -44,6 +44,8 @@ test('真实 HTTP 请求、文件上传和响应体超时', async t => {
   assert.equal(result.body, '{"name":"示例"}')
   const form = new FormData()
   form.append('file', new Blob(['sample']), 'file.txt')
+  const csv = await client.upload('upload', new Blob(['a,b'], { type: 'text/csv' }))
+  assert.equal(csv.contentType, 'text/csv')
   const upload = await client.upload('upload', form)
   assert.match(upload.contentType, /multipart\/form-data; boundary=/)
   assert.match(upload.body, /file.txt/)
@@ -443,4 +445,108 @@ test('异步拦截器超时后不再发送请求', async () => {
   resume()
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(sent, false)
+})
+
+test('仅客户端来源和显式可信来源接收认证头，请求级 baseURL 不扩展信任', async () => {
+  const client = createHttpClient({
+    baseURL: 'https://api.example.test/v1',
+    trustedOrigins: ['https://files.example.test:8443'],
+    headers: { Authorization: 'Bearer placeholder', 'X-Trace': 'ok' },
+    onRequest: ({ headers }) => headers.set('X-Api-Key', 'placeholder'),
+    fetcher: async (_, init) => {
+      assert.equal('trustedOrigins' in init, false)
+      return json(['authorization', 'x-api-key', 'x-trace'].map(name => init.headers.has(name)))
+    }
+  })
+  const allowed = [true, true, true]
+  const stripped = [false, false, true]
+  assert.throws(() => createHttpClient({ trustedOrigins: ['https://files.example.test/path'] }), fails('CONFIG'))
+  assert.deepEqual(await client.get('https://other.test/report'), stripped)
+  assert.deepEqual(await client.get('/report', { baseURL: 'https://other.test' }), stripped)
+  assert.deepEqual(await client.get('https://api.example.test.other.test'), stripped)
+  assert.deepEqual(await client.get('http://api.example.test/'), stripped)
+  assert.deepEqual(await client.get('https://files.example.test'), stripped)
+  assert.deepEqual(await client.get('https://files.example.test:8443/path'), allowed)
+  assert.deepEqual(await client.get('https://api.example.test:443/items'), allowed)
+  assert.deepEqual(await client.get('items'), allowed)
+})
+
+test('相对地址保留认证头，动态服务地址和协议相对地址按来源隔离', async () => {
+  let baseURL = '/api'
+  const client = createHttpClient({
+    getBaseURL: () => baseURL,
+    headers: { Authorization: 'Bearer placeholder' },
+    fetcher: async (_, init) => json(init.headers.has('authorization'))
+  })
+  assert.equal(await client.get('/list'), true)
+  assert.equal(await client.get('//other.test/list'), false)
+  assert.equal(await client.get('https://other.test/list'), false)
+  baseURL = 'https://api.example.test'
+  assert.equal(await client.get('list', { baseURL: 'https://api.example.test/v2' }), true)
+  assert.equal(await client.get('list', { baseURL: 'https://other.test' }), false)
+})
+
+test('XHR 跨来源过滤认证头并使用文件 MIME 类型', async t => {
+  mockXHR(t, xhr => {
+    assert.equal(xhr.headers.has('Authorization'), false)
+    assert.equal(xhr.headers.get('Content-Type'), 'text/csv')
+    xhr.response = new Blob(['{}'])
+    xhr.onload()
+  })
+  const client = createHttpClient({
+    getBaseURL: () => 'https://api.example.test',
+    headers: { 'Content-Type': 'application/json' },
+    onRequest: ({ headers }) => headers.set('Authorization', 'Bearer placeholder')
+  })
+  await client.upload('https://files.example.test', new Blob(['a,b'], { type: 'text/csv' }), { onUploadProgress() {} })
+})
+
+test('显式请求头优先于文件 MIME，文件 MIME 优先于客户端默认类型', async () => {
+  const client = createHttpClient({
+    headers: { 'Content-Type': 'application/json' },
+    fetcher: async (_, init) => json(init.headers.get('Content-Type'))
+  })
+  const csv = new Blob(['a,b'], { type: 'text/csv' })
+  assert.equal(await client.upload('x', csv), 'text/csv')
+  assert.equal(await client.upload('x', csv, { headers: { 'content-type': 'text/plain' } }), 'text/plain')
+  assert.equal(await client.post('x', {}), 'application/json')
+})
+
+test('XHR 下载计时从收到响应头开始，排除上传和服务端等待时间', async t => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  mockXHR(t, xhr => {
+    clock = 1000
+    xhr.upload.onload()
+    clock = 10000
+    xhr.readyState = 2
+    xhr.onreadystatechange()
+    clock = 10100
+    xhr.onprogress({ loaded: 100000, total: 1000000, lengthComputable: true })
+    clock = 11000
+    xhr.onprogress({ loaded: 1000000, total: 1000000, lengthComputable: true })
+    xhr.response = new Blob([new Uint8Array(1000000)])
+    xhr.onload()
+  })
+  const down = []
+  await createHttpClient().upload('x', new Blob(['x']), {
+    responseType: 'blob', onUploadProgress() {}, onDownloadProgress: p => down.push(p)
+  })
+  assert.deepEqual(down.map(p => [p.rate, p.estimated]), [[1000000, 0.9], [1000000, 0]])
+})
+
+test('下载允许日志 JSON，拒绝登录页和标成二进制的错误 JSON，可自定义校验', async () => {
+  const download = (text, type, options) => createHttpClient({
+    fetcher: async () => new Response(text, { headers: { 'Content-Type': type } })
+  }).download('report', options)
+  const log = '{"error":"timeout","count":8}'
+  const problem = '{"code":401,"msg":"expired"}'
+  const page = '<!doctype html><html>login</html>'
+  const binary = 'application/octet-stream'
+  assert.equal(await (await download(log, 'application/json')).blob.text(), log)
+  await assert.rejects(download(page, 'text/html; charset=utf-8'), fails('BUSINESS'))
+  await assert.rejects(download(page, binary), fails('BUSINESS'))
+  await assert.rejects(download('  ' + problem, binary), { type: 'BUSINESS', code: 401 })
+  assert.equal(await (await download('{not json', binary)).blob.text(), '{not json')
+  assert.equal(await (await download(page, 'text/html', { validateDownload: () => true })).blob.text(), page)
 })

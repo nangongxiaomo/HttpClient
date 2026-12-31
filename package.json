@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --strict --target ES2018 --lib ES2020,DOM,DOM.Iterable --module ESNext --moduleResolution Bundler --declaration --outDir dist HttpClient.ts",
+    "build": "tsc --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --target ES2018 --lib ES2020,DOM,DOM.Iterable --module ESNext --moduleResolution Bundler --declaration --outDir dist HttpClient.ts",
     "test": "npm run build && node --test HttpClient.test.mjs"
   },
   "devDependencies": {

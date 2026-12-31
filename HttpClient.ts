@@ -12,14 +12,14 @@ export interface RequestMeta {
 export interface TransferProgress {
   /** 已传输的字节数。总大小未知时，total 和 percent 均为 undefined。 */
   loaded: number
-  total?: number
-  percent?: number
+  total?: number | undefined
+  percent?: number | undefined
   lengthComputable: boolean
   /** 自上次回调后新增的字节数。 */
   bytes: number
   /** 平滑后的字节/秒和预计剩余秒数。 */
-  rate?: number
-  estimated?: number
+  rate?: number | undefined
+  estimated?: number | undefined
 }
 
 type ProgressHandler = (progress: TransferProgress) => void
@@ -45,7 +45,7 @@ type RequestInput = RequestOptions & { method?: HttpMethod; body?: unknown }
 export interface DownloadOptions extends Omit<RequestOptions, 'responseType'> {
   /** 响应头没有可用文件名时使用。 */
   filename?: string
-  /** 返回 false 或抛错可拒绝下载。指定后替代内置 JSON 错误检测。 */
+  /** 返回 false 或抛错可拒绝下载。指定后替代内置 HTML 和 JSON 检测。 */
   validateDownload?: (blob: Blob, response: Response) => boolean | Promise<boolean>
 }
 
@@ -64,7 +64,7 @@ export interface RequestContext {
   readonly url: string
   readonly headers: Headers
   readonly options: RequestOptions
-  readonly signal?: AbortSignal
+  readonly signal?: AbortSignal | undefined
 }
 
 export interface ResponseContext extends RequestContext {
@@ -75,6 +75,8 @@ export interface ResponseContext extends RequestContext {
 }
 
 export interface ClientOptions extends Omit<RequestOptions, 'signal'> {
+  /** 允许额外接收认证头的 HTTP(S) 来源，按协议、主机和端口精确匹配。 */
+  trustedOrigins?: readonly string[]
   getBaseURL?: () => string
   fetcher?: typeof fetch
   onRequest?: (context: RequestContext) => void | Promise<void>
@@ -84,7 +86,7 @@ export interface ClientOptions extends Omit<RequestOptions, 'signal'> {
 
 interface ErrorDetails {
   status?: number
-  code?: number | string
+  code?: number | string | undefined
   data?: unknown
   cause?: unknown
 }
@@ -92,8 +94,8 @@ interface ErrorDetails {
 export class HttpError extends Error {
   duration?: number
   readonly type: ErrorType
-  readonly status?: number
-  readonly code?: number | string
+  readonly status?: number | undefined
+  readonly code?: number | string | undefined
   readonly data?: unknown
   readonly cause?: unknown
 
@@ -124,6 +126,29 @@ export function buildURL(base: string, path: string, params?: QueryParams): stri
   const suffix = hash < 0 ? '' : url.slice(hash)
   const sep = /[?&]$/.test(main) ? '' : main.includes('?') ? '&' : '?'
   return main + sep + parts.join('&') + suffix
+}
+
+const credentialHeaders = ['authorization', 'proxy-authorization', 'cookie', 'x-api-key', 'x-auth-token']
+
+function httpOrigin(value: string, base?: string) {
+  try {
+    const url = new URL(value, base)
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url.origin
+  } catch {
+    // 无法解析的地址不能作为可信来源。
+  }
+  return undefined
+}
+
+function filterCredentials(headers: Headers, url: string, clientBase: string, trusted: Set<string>) {
+  const page = globalThis.location?.href
+  const target = httpOrigin(url, globalThis.document?.baseURI ?? page)
+  const origin = httpOrigin(clientBase, page)
+  if (target && (target === origin || trusted.has(target))) return
+  // 无页面上下文的自定义 fetcher 仍可使用相对路径，排除协议相对地址和反斜杠。
+  const relative = (value: string) => !/^[a-z][a-z\d+.-]*:|^[/\\]{2}/i.test(value.trim().replace(/[\t\r\n]/g, ''))
+  if (!page && !target && relative(clientBase) && relative(url)) return
+  for (const name of credentialHeaders) headers.delete(name)
 }
 
 function encodeBody(value: unknown, headers: Headers): XMLHttpRequestBodyInit | undefined {
@@ -220,7 +245,7 @@ function trackDownload(response: Response, handler: ProgressHandler | undefined,
       progress.flush()
     }
   })
-  const body = response.body.pipeThrough(counter, { signal: task.signal })
+  const body = response.body.pipeThrough(counter, task.signal ? { signal: task.signal } : {})
   return new Response(body, { headers: response.headers, status: response.status })
 }
 
@@ -239,7 +264,10 @@ async function sendXHR(ctx: RequestContext, body: XMLHttpRequestBodyInit, init: 
     const response = await new Promise<Response>((resolve, reject) => {
       const interval = options.progressInterval ?? 250
       const up = progressTracker(options.onUploadProgress, interval)
-      const down = progressTracker(options.responseType === 'void' ? undefined : options.onDownloadProgress, interval)
+      let down: ReturnType<typeof progressTracker> | undefined
+      const startDownload = () => {
+        if (!down && options.responseType !== 'void') down = progressTracker(options.onDownloadProgress, interval)
+      }
       xhr.upload.onprogress = event => {
         if (signal?.aborted) return
         task.activity()
@@ -251,12 +279,18 @@ async function sendXHR(ctx: RequestContext, body: XMLHttpRequestBodyInit, init: 
         up.flush()
       }
       xhr.onreadystatechange = () => {
-        if (xhr.readyState === 2) task.activity()
+        if (xhr.readyState === 2) {
+          task.activity()
+          startDownload()
+        }
       }
       xhr.onprogress = event => {
         if (signal?.aborted) return
         task.activity()
-        if (xhr.status >= 200 && xhr.status < 300) down.update(event.loaded, event.lengthComputable ? event.total : 0)
+        if (xhr.status >= 200 && xhr.status < 300) {
+          startDownload()
+          down?.update(event.loaded, event.lengthComputable ? event.total : 0)
+        }
       }
       xhr.onerror = () => reject(new HttpError('NETWORK', '网络请求失败'))
       xhr.onabort = () => reject(new HttpError('ABORT', '请求已取消'))
@@ -264,7 +298,7 @@ async function sendXHR(ctx: RequestContext, body: XMLHttpRequestBodyInit, init: 
         try {
           task.pauseIdle()
           up.flush()
-          down.flush()
+          down?.flush()
           const responseHeaders = new Headers()
           for (const line of xhr.getAllResponseHeaders().split(/\r?\n/)) {
             const i = line.indexOf(':')
@@ -378,12 +412,12 @@ function downloadName(headers: Headers, fallback: string | undefined, url: strin
   const params = /;\s*([^=;\s]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))/g
   let match: RegExpExecArray | null
   while ((match = params.exec(header))) {
-    const key = match[1].toLowerCase()
-    const value = match[2] === undefined ? match[3].trim() : match[2].replace(/\\(["\\])/g, '$1')
+    const key = match[1]?.toLowerCase()
+    const value = match[2] === undefined ? (match[3] ?? '').trim() : match[2].replace(/\\(["\\])/g, '$1')
     if (key === 'filename') plain = safeName(value)
     if (key === 'filename*') {
       const encoded = /^utf-8'[^']*'(.*)$/i.exec(value)
-      if (encoded) {
+      if (encoded?.[1]) {
         try {
           const name = safeName(decodeURIComponent(encoded[1]))
           if (name) return name
@@ -393,7 +427,7 @@ function downloadName(headers: Headers, fallback: string | undefined, url: strin
       }
     }
   }
-  const part = url.split(/[?#]/)[0].split('/').pop() ?? ''
+  const part = url.split(/[?#]/)[0]?.split('/').pop() ?? ''
   let pathName = part
   try {
     pathName = decodeURIComponent(part)
@@ -409,29 +443,46 @@ async function checkDownload(blob: Blob, response: Response, validate?: Download
     if (!(await validate(blob, response))) throw new HttpError('BUSINESS', '下载响应未通过校验', { status })
     return
   }
-  const type = blob.type.split(';')[0].trim().toLowerCase()
+  const type = blob.type.split(';')[0]?.trim().toLowerCase() ?? ''
   const problem = type === 'application/problem+json'
-  // 避免为大型 JSON 文件额外分配整份文本和对象。
-  const small = blob.size <= 1024 * 1024
-  if (!/[/+]json$/.test(type) || (!small && !problem)) return
+  const json = /[/+]json$/.test(type)
+  // 错误页或错误 JSON 可能被网关标为二进制。仅读取短前缀，避免扫描整个大文件。
+  const prefix = json ? '' : (await blob.slice(0, 512).text()).trimStart()
+  if (type === 'text/html' || type === 'application/xhtml+xml' || /^<(?:!doctype\s+html|html|head|body)\b/i.test(prefix)) {
+    throw new HttpError('BUSINESS', '下载返回了 HTML 页面', { status })
+  }
+  if (!json && !prefix.startsWith('{')) return
+  if (blob.size > 1024 * 1024) {
+    if (problem) throw new HttpError('BUSINESS', '下载失败', { status })
+    return
+  }
+  const text = await blob.text()
   let data: unknown
-  if (small) {
-    try {
-      data = JSON.parse(await blob.text())
-    } catch (cause) {
-      throw new HttpError('PARSE', '下载响应不是有效的 JSON', { status, cause })
-    }
+  try {
+    data = JSON.parse(text)
+  } catch (cause) {
+    if (!json) return
+    throw new HttpError('PARSE', '下载响应不是有效的 JSON', { status, cause })
   }
   const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
   const code = typeof obj.code === 'string' || typeof obj.code === 'number' ? obj.code : undefined
-  const message = obj.message ?? obj.msg ?? obj.detail ?? obj.title
-  if (problem || obj.success === false || obj.error || (Number(code) >= 400 && typeof message === 'string')) {
+  const message = obj.message ?? obj.msg ?? obj.detail ?? obj.title ?? obj.error
+  const errorStatus = /^[45]\d{2}$/.test(String(code ?? obj.status))
+  if (problem || obj.success === false || (errorStatus && typeof message === 'string')) {
     throw new HttpError('BUSINESS', typeof message === 'string' ? message : '下载失败', { status, code, data })
   }
 }
 
 export function createHttpClient(defaults: ClientOptions = {}) {
-  const { getBaseURL, fetcher, onRequest, onResponse, onError, ...base } = defaults
+  const { getBaseURL, fetcher, onRequest, onResponse, onError, trustedOrigins = [], ...base } = defaults
+  const trusted = new Set<string>()
+  for (const value of trustedOrigins) {
+    const origin = httpOrigin(value)
+    if (!origin || new URL(value).href !== origin + '/') {
+      throw new HttpError('CONFIG', 'trustedOrigins 只接受完整的 HTTP(S) 来源，不含路径或凭据')
+    }
+    trusted.add(origin)
+  }
 
   async function dispatch<T>(path: string, input: RequestInput, download?: DownloadOptions): Promise<HttpResponse<T>> {
     const start = now()
@@ -469,9 +520,12 @@ export function createHttpClient(defaults: ClientOptions = {}) {
       if ((method === 'GET' || method === 'HEAD') && body !== undefined) {
         throw new HttpError('CONFIG', method + ' 请求不支持请求体')
       }
-      const url = buildURL(overrides.baseURL ?? getBaseURL?.() ?? baseURL ?? '', path, params)
+      // 请求可以覆盖发送地址，但不能将新地址自动加入认证头的可信来源。
+      const clientBase = overrides.baseURL == null ? getBaseURL?.() ?? baseURL ?? '' : undefined
+      const url = buildURL(clientBase ?? overrides.baseURL ?? '', path, params)
       const headers = new Headers(base.headers)
-      new Headers(rawHeaders).forEach((value, key) => headers.set(key, value))
+      if (typeof Blob !== 'undefined' && body instanceof Blob && body.type) headers.set('Content-Type', body.type)
+      if (overrides.headers) new Headers(rawHeaders).forEach((value, key) => headers.set(key, value))
       const payload = encodeBody(body, headers)
       if (signal?.aborted) throw new HttpError('ABORT', '请求已取消')
       const task = cancellation(signal, timeout, idleTimeout)
@@ -481,19 +535,28 @@ export function createHttpClient(defaults: ClientOptions = {}) {
         url,
         headers,
         signal: task.signal,
-        options: { ...opts, headers, responseType, timeout, idleTimeout, progressInterval, meta, signal: task.signal }
+        options: { ...opts, headers, responseType, timeout, idleTimeout, progressInterval, meta, signal: task.signal ?? null }
       }
       context = ctx
       async function execute() {
         await onRequest?.(ctx)
         task.check()
+        if (credentialHeaders.some(name => headers.has(name))) {
+          filterCredentials(headers, url, clientBase ?? getBaseURL?.() ?? base.baseURL ?? '', trusted)
+        }
         phase = 'NETWORK'
         const useXHR = payload !== undefined && (!!onUploadProgress || idleTimeout > 0)
         if (useXHR && fetcher) throw new HttpError('CONFIG', '上传进度或上传空闲超时不能与自定义 fetcher 同用')
         task.activity()
-        const result: { response: Response; url?: string } = useXHR
-          ? await sendXHR(ctx, payload, init, task)
-          : { response: await (fetcher ?? fetch)(url, { ...init, method, headers, body: payload, signal: task.signal }) }
+        let result: { response: Response; url?: string }
+        if (useXHR) {
+          result = await sendXHR(ctx, payload, init, task)
+        } else {
+          const requestInit: RequestInit = { ...init, method, headers }
+          if (payload !== undefined) requestInit.body = payload
+          if (task.signal) requestInit.signal = task.signal
+          result = { response: await (fetcher ?? fetch)(url, requestInit) }
+        }
         task.check()
         const { response } = result
         let source = response
@@ -564,8 +627,8 @@ export function createHttpClient(defaults: ClientOptions = {}) {
   }
 
   async function download(path: string, options: DownloadOptions = {}) {
-    const { filename, validateDownload, ...config } = options
-    const result = await dispatch<Blob>(path, { ...config, method: 'GET', responseType: 'blob' }, { validateDownload })
+    const { filename, validateDownload: _validateDownload, ...config } = options
+    const result = await dispatch<Blob>(path, { ...config, method: 'GET', responseType: 'blob' }, options)
     return { blob: result.data, filename: downloadName(result.headers, filename, result.url) }
   }
 
