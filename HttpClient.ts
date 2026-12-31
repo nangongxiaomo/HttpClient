@@ -171,7 +171,7 @@ function encodeBody(value: unknown, headers: Headers): XMLHttpRequestBodyInit | 
     return value as XMLHttpRequestBodyInit
   if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json;charset=UTF-8')
   const json = JSON.stringify(value)
-  if (json === undefined) throw new HttpError('CONFIG', '请求体无法序列化')
+  if (json === undefined) throw new HttpError('CONFIG', 'Cannot serialize the request body')
   return json
 }
 
@@ -253,11 +253,13 @@ async function sendXHR(ctx: RequestContext, body: XMLHttpRequestBodyInit, init: 
   const { method, url, headers, signal, options } = ctx
   const { credentials, redirect, mode, ...rest } = init
   // XHR 自动跟随重定向，无法执行其他重定向策略。
-  if (redirect && redirect !== 'follow') throw new HttpError('CONFIG', 'XHR 只支持 redirect: follow')
+  if (redirect && redirect !== 'follow') throw new HttpError('CONFIG', 'XMLHttpRequest only supports redirect mode "follow"')
   if (credentials === 'omit' || (mode && mode !== 'cors') || Object.values(rest).some(v => v !== undefined)) {
-    throw new HttpError('CONFIG', 'XHR 不支持当前 Fetch 配置')
+    throw new HttpError('CONFIG', 'XMLHttpRequest does not support the specified Fetch options')
   }
-  if (typeof XMLHttpRequest === 'undefined') throw new HttpError('CONFIG', '上传进度或空闲超时需要 XMLHttpRequest')
+  if (typeof XMLHttpRequest === 'undefined') {
+    throw new HttpError('CONFIG', 'Upload progress and upload idle timeouts require XMLHttpRequest')
+  }
   const xhr = new XMLHttpRequest()
   const abort = () => xhr.abort()
   try {
@@ -292,8 +294,8 @@ async function sendXHR(ctx: RequestContext, body: XMLHttpRequestBodyInit, init: 
           down?.update(event.loaded, event.lengthComputable ? event.total : 0)
         }
       }
-      xhr.onerror = () => reject(new HttpError('NETWORK', '网络请求失败'))
-      xhr.onabort = () => reject(new HttpError('ABORT', '请求已取消'))
+      xhr.onerror = () => reject(new HttpError('NETWORK', 'Network request failed'))
+      xhr.onabort = () => reject(new HttpError('ABORT', 'Request aborted'))
       xhr.onload = () => {
         try {
           task.pauseIdle()
@@ -348,7 +350,7 @@ async function decode(response: Response, type: ResponseType, method: HttpMethod
   try {
     return JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch (cause) {
-    throw new HttpError('PARSE', '响应不是有效的 JSON', { status: response.status, cause })
+    throw new HttpError('PARSE', 'The response is not valid JSON', { status: response.status, cause })
   }
 }
 
@@ -364,7 +366,7 @@ function cancellation(signal: AbortSignal | null | undefined, timeout: number, i
   function activity() {
     if (!idleTimeout || reason) return
     pauseIdle()
-    idleTimer = setTimeout(() => stop(new HttpError('TIMEOUT', '传输空闲超时', { code: 'IDLE_TIMEOUT' })), idleTimeout)
+    idleTimer = setTimeout(() => stop(new HttpError('TIMEOUT', 'Transfer timed out due to inactivity', { code: 'IDLE_TIMEOUT' })), idleTimeout)
   }
   let reason: HttpError | undefined
   let reject!: (error: HttpError) => void
@@ -377,9 +379,9 @@ function cancellation(signal: AbortSignal | null | undefined, timeout: number, i
     reject(error)
     controller?.abort()
   }
-  const abort = () => stop(new HttpError('ABORT', '请求已取消'))
+  const abort = () => stop(new HttpError('ABORT', 'Request aborted'))
   signal?.addEventListener('abort', abort)
-  if (timeout > 0) timer = setTimeout(() => stop(new HttpError('TIMEOUT', '请求超时')), timeout)
+  if (timeout > 0) timer = setTimeout(() => stop(new HttpError('TIMEOUT', 'Request timed out')), timeout)
   return {
     signal: controller?.signal ?? signal ?? undefined,
     stopped,
@@ -440,7 +442,7 @@ function downloadName(headers: Headers, fallback: string | undefined, url: strin
 async function checkDownload(blob: Blob, response: Response, validate?: DownloadOptions['validateDownload']) {
   const status = response.status
   if (validate) {
-    if (!(await validate(blob, response))) throw new HttpError('BUSINESS', '下载响应未通过校验', { status })
+    if (!(await validate(blob, response))) throw new HttpError('BUSINESS', 'Download validation failed', { status })
     return
   }
   const type = blob.type.split(';')[0]?.trim().toLowerCase() ?? ''
@@ -449,11 +451,11 @@ async function checkDownload(blob: Blob, response: Response, validate?: Download
   // 错误页或错误 JSON 可能被网关标为二进制。仅读取短前缀，避免扫描整个大文件。
   const prefix = json ? '' : (await blob.slice(0, 512).text()).trimStart()
   if (type === 'text/html' || type === 'application/xhtml+xml' || /^<(?:!doctype\s+html|html|head|body)\b/i.test(prefix)) {
-    throw new HttpError('BUSINESS', '下载返回了 HTML 页面', { status })
+    throw new HttpError('BUSINESS', 'Received an HTML page instead of the requested file', { status })
   }
   if (!json && !prefix.startsWith('{')) return
   if (blob.size > 1024 * 1024) {
-    if (problem) throw new HttpError('BUSINESS', '下载失败', { status })
+    if (problem) throw new HttpError('BUSINESS', 'Download failed', { status })
     return
   }
   const text = await blob.text()
@@ -462,14 +464,14 @@ async function checkDownload(blob: Blob, response: Response, validate?: Download
     data = JSON.parse(text)
   } catch (cause) {
     if (!json) return
-    throw new HttpError('PARSE', '下载响应不是有效的 JSON', { status, cause })
+    throw new HttpError('PARSE', 'The downloaded file is not valid JSON', { status, cause })
   }
   const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
   const code = typeof obj.code === 'string' || typeof obj.code === 'number' ? obj.code : undefined
   const message = obj.message ?? obj.msg ?? obj.detail ?? obj.title ?? obj.error
   const errorStatus = /^[45]\d{2}$/.test(String(code ?? obj.status))
   if (problem || obj.success === false || (errorStatus && typeof message === 'string')) {
-    throw new HttpError('BUSINESS', typeof message === 'string' ? message : '下载失败', { status, code, data })
+    throw new HttpError('BUSINESS', typeof message === 'string' ? message : 'Download failed', { status, code, data })
   }
 }
 
@@ -479,7 +481,7 @@ export function createHttpClient(defaults: ClientOptions = {}) {
   for (const value of trustedOrigins) {
     const origin = httpOrigin(value)
     if (!origin || new URL(value).href !== origin + '/') {
-      throw new HttpError('CONFIG', 'trustedOrigins 只接受完整的 HTTP(S) 来源，不含路径或凭据')
+      throw new HttpError('CONFIG', 'Each trustedOrigins entry must be an HTTP or HTTPS origin without a path, query, fragment, or credentials')
     }
     trusted.add(origin)
   }
@@ -511,14 +513,14 @@ export function createHttpClient(defaults: ClientOptions = {}) {
         onDownloadProgress,
         ...init
       } = opts
-      if (signal?.aborted) throw new HttpError('ABORT', '请求已取消')
+      if (signal?.aborted) throw new HttpError('ABORT', 'Request aborted')
       for (const [key, value] of Object.entries({ timeout, idleTimeout, progressInterval })) {
         if (!Number.isFinite(value) || value < 0 || value > 2147483647) {
-          throw new HttpError('CONFIG', key + ' 必须在 0 到 2147483647 毫秒之间')
+          throw new HttpError('CONFIG', key + ' must be between 0 and 2147483647 milliseconds')
         }
       }
       if ((method === 'GET' || method === 'HEAD') && body !== undefined) {
-        throw new HttpError('CONFIG', method + ' 请求不支持请求体')
+        throw new HttpError('CONFIG', method + ' requests cannot have a body')
       }
       // 请求可以覆盖发送地址，但不能将新地址自动加入认证头的可信来源。
       const clientBase = overrides.baseURL == null ? getBaseURL?.() ?? baseURL ?? '' : undefined
@@ -527,7 +529,7 @@ export function createHttpClient(defaults: ClientOptions = {}) {
       if (typeof Blob !== 'undefined' && body instanceof Blob && body.type) headers.set('Content-Type', body.type)
       if (overrides.headers) new Headers(rawHeaders).forEach((value, key) => headers.set(key, value))
       const payload = encodeBody(body, headers)
-      if (signal?.aborted) throw new HttpError('ABORT', '请求已取消')
+      if (signal?.aborted) throw new HttpError('ABORT', 'Request aborted')
       const task = cancellation(signal, timeout, idleTimeout)
       cancel = task
       const ctx: RequestContext = {
@@ -546,7 +548,9 @@ export function createHttpClient(defaults: ClientOptions = {}) {
         }
         phase = 'NETWORK'
         const useXHR = payload !== undefined && (!!onUploadProgress || idleTimeout > 0)
-        if (useXHR && fetcher) throw new HttpError('CONFIG', '上传进度或上传空闲超时不能与自定义 fetcher 同用')
+        if (useXHR && fetcher) {
+          throw new HttpError('CONFIG', 'A custom fetcher cannot be used with upload progress or an upload idle timeout')
+        }
         task.activity()
         let result: { response: Response; url?: string }
         if (useXHR) {
@@ -569,12 +573,16 @@ export function createHttpClient(defaults: ClientOptions = {}) {
         task.check()
         phase = 'UNKNOWN'
         if (download) {
-          if (!(data instanceof Blob)) throw new HttpError('PARSE', '下载响应没有文件', { status: response.status })
+          if (!(data instanceof Blob)) {
+            throw new HttpError('PARSE', 'The download response did not contain a file', { status: response.status })
+          }
           await checkDownload(data, response, download.validateDownload)
           task.check()
         }
         const value = onResponse ? await onResponse({ ...ctx, response, data, duration: now() - start }) : data
-        if (download && !(value instanceof Blob)) throw new HttpError('CONFIG', '下载响应拦截器应返回 Blob')
+        if (download && !(value instanceof Blob)) {
+          throw new HttpError('CONFIG', 'The download response interceptor must return a Blob')
+        }
         return {
           data: value as T,
           status: response.status,
@@ -590,8 +598,8 @@ export function createHttpClient(defaults: ClientOptions = {}) {
         cause instanceof HttpError
           ? cause
           : cause instanceof Error && cause.name === 'AbortError'
-            ? new HttpError('ABORT', '请求已取消', { cause })
-            : new HttpError(phase, cause instanceof Error ? cause.message : '请求失败', { cause })
+            ? new HttpError('ABORT', 'Request aborted', { cause })
+            : new HttpError(phase, cause instanceof Error ? cause.message : 'Request failed', { cause })
       error.duration = now() - start
       if (onError && error.type !== 'ABORT' && !(input.meta?.silent ?? base.meta?.silent)) {
         // 日志失败或耗时不能改变请求结果。

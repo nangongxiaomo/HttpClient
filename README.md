@@ -1,11 +1,19 @@
-# HttpClient
+# Fetchstride
+
+[English](./README.en.md) | **简体中文**
 
 ## 如何使用
 
-将 [HttpClient.ts](./HttpClient.ts) 复制到项目中，在同一目录新建 `http.ts`。以下示例使用 TypeScript，无需安装额外的请求库。
+在浏览器项目中安装依赖。
+
+```sh
+npm install fetchstride
+```
+
+新建 `http.ts`，配置可复用的请求实例。
 
 ```ts
-import { createHttpClient } from './HttpClient'
+import { createHttpClient } from 'fetchstride'
 
 export interface User {
   id: number
@@ -89,7 +97,7 @@ setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 ### 取消请求与处理错误
 
 ```ts
-import { HttpError } from './HttpClient'
+import { HttpError } from 'fetchstride'
 
 const controller = new AbortController()
 const pending = http.get<User[]>('/users', { signal: controller.signal })

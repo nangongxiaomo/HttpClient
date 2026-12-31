@@ -1,11 +1,47 @@
 {
-  "name": "fetch-http-client",
+  "name": "fetchstride",
   "version": "1.0.0",
-  "private": true,
+  "description": "A zero-dependency TypeScript HTTP client for browsers with upload and download progress, timeouts, and cancellation.",
   "type": "module",
+  "main": "./dist/HttpClient.js",
+  "types": "./dist/HttpClient.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/HttpClient.d.ts",
+      "import": "./dist/HttpClient.js",
+      "default": "./dist/HttpClient.js"
+    }
+  },
+  "files": [
+    "dist/HttpClient.js",
+    "dist/HttpClient.d.ts",
+    "README.en.md"
+  ],
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nangongxiaomo/HttpClient.git"
+  },
+  "homepage": "https://github.com/nangongxiaomo/HttpClient#readme",
+  "bugs": {
+    "url": "https://github.com/nangongxiaomo/HttpClient/issues"
+  },
+  "keywords": [
+    "http-client",
+    "fetch",
+    "typescript",
+    "upload",
+    "download",
+    "progress"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "scripts": {
     "build": "tsc --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --target ES2018 --lib ES2020,DOM,DOM.Iterable --module ESNext --moduleResolution Bundler --declaration --outDir dist HttpClient.ts",
-    "test": "npm run build && node --test HttpClient.test.mjs"
+    "test": "npm run build && node --test HttpClient.test.mjs",
+    "prepack": "npm run build"
   },
   "devDependencies": {
     "typescript": "5.6.3"

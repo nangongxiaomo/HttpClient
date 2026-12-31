@@ -333,10 +333,12 @@ test('下载空闲超时独立生效，收到数据时刷新，无需进度回�
       }))
     }
   })
-  await assert.rejects(client.download('stalled'), { type: 'TIMEOUT', code: 'IDLE_TIMEOUT' })
+  await assert.rejects(client.download('stalled'), {
+    type: 'TIMEOUT', code: 'IDLE_TIMEOUT', message: 'Transfer timed out due to inactivity'
+  })
   assert.equal(aborted.aborted, true)
   assert.equal((await client.download('active')).blob.size, 6)
-  await assert.rejects(client.download('active', { timeout: 50 }), { type: 'TIMEOUT', message: '请求超时' })
+  await assert.rejects(client.download('active', { timeout: 50 }), { type: 'TIMEOUT', message: 'Request timed out' })
   await assert.rejects(client.get('x', { idleTimeout: -1 }), fails('CONFIG'))
   await assert.rejects(client.get('x', { progressInterval: NaN }), fails('CONFIG'))
 })
@@ -383,8 +385,10 @@ test('文本、二进制、无内容、JSON 解析失败', async () => {
   assert.equal(await client.head('x'), undefined)
   assert.equal(await client.get('x', { responseType: 'void' }), undefined)
   assert.equal(await createHttpClient({ fetcher: async () => new Response(null, { status: 204 }) }).delete('x'), undefined)
-  await assert.rejects(client.get('x'), fails('PARSE'))
-  await assert.rejects(client.request('x', { method: 'GET', body: {} }), fails('CONFIG'))
+  await assert.rejects(client.get('x'), { type: 'PARSE', message: 'The response is not valid JSON' })
+  await assert.rejects(client.request('x', { method: 'GET', body: {} }), {
+    type: 'CONFIG', message: 'GET requests cannot have a body'
+  })
   await assert.rejects(client.get('x', { timeout: -1 }), fails('CONFIG'))
 })
 
@@ -417,7 +421,7 @@ test('已取消请求不发送，进行中的取消传给底层 Fetch', async ()
     }
   })
   c.abort()
-  await assert.rejects(client.get('x', { signal: c.signal }), fails('ABORT'))
+  await assert.rejects(client.get('x', { signal: c.signal }), { type: 'ABORT', message: 'Request aborted' })
   assert.equal(calls, 0)
   const active = new AbortController()
   const request = client.get('y', { signal: active.signal, timeout: 0 })
@@ -549,4 +553,12 @@ test('下载允许日志 JSON，拒绝登录页和标成二进制的错误 JSON�
   await assert.rejects(download('  ' + problem, binary), { type: 'BUSINESS', code: 401 })
   assert.equal(await (await download('{not json', binary)).blob.text(), '{not json')
   assert.equal(await (await download(page, 'text/html', { validateDownload: () => true })).blob.text(), page)
+})
+
+test('内置下载错误使用英文，服务端返回的错误消息保持原文', async () => {
+  const client = createHttpClient({
+    fetcher: async path => Response.json(path === '/report' ? { success: false } : { code: 403, msg: '无权下载' })
+  })
+  await assert.rejects(client.download('/report'), { type: 'BUSINESS', message: 'Download failed' })
+  await assert.rejects(client.download('/denied'), { type: 'BUSINESS', code: 403, message: '无权下载' })
 })
