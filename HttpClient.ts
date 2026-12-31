@@ -6,9 +6,6 @@ type Param = string | number | boolean
 export type QueryParams = Record<string, Param | readonly Param[] | null | undefined>
 
 export interface RequestMeta {
-  auth?: boolean
-  isModel?: boolean
-  isWritten?: boolean
   silent?: boolean
 }
 
@@ -167,15 +164,18 @@ function progressTracker(handler: ProgressHandler | undefined, interval: number)
     const elapsed = time - last
     const bytes = loaded - previous
     if (elapsed >= 1) {
-      const sample = bytes * 1000 / elapsed
+      const sample = (bytes * 1000) / elapsed
       rate = rate === undefined ? sample : rate * 0.7 + sample * 0.3
     }
     last = time
     previous = loaded
     const event: TransferProgress = {
-      loaded, total, bytes, rate,
+      loaded,
+      total,
+      bytes,
+      rate,
       lengthComputable: total !== undefined,
-      percent: total === undefined ? undefined : loaded / total * 100,
+      percent: total === undefined ? undefined : (loaded / total) * 100,
       estimated: total === undefined ? undefined : total === loaded ? 0 : rate ? (total - loaded) / rate : undefined
     }
     // 同步通知允许在回调中取消当前传输。展示层异常不影响请求。
@@ -227,7 +227,7 @@ function trackDownload(response: Response, handler: ProgressHandler | undefined,
 async function sendXHR(ctx: RequestContext, body: XMLHttpRequestBodyInit, init: RequestInit, task: Task) {
   const { method, url, headers, signal, options } = ctx
   const { credentials, redirect, mode, ...rest } = init
-  // XHR 自动跟随重定向，不能放宽签名请求的 redirect: 'error' 等策略。
+  // XHR 自动跟随重定向，无法执行其他重定向策略。
   if (redirect && redirect !== 'follow') throw new HttpError('CONFIG', 'XHR 只支持 redirect: follow')
   if (credentials === 'omit' || (mode && mode !== 'cors') || Object.values(rest).some(v => v !== undefined)) {
     throw new HttpError('CONFIG', 'XHR 不支持当前 Fetch 配置')
@@ -348,7 +348,10 @@ function cancellation(signal: AbortSignal | null | undefined, timeout: number, i
   if (timeout > 0) timer = setTimeout(() => stop(new HttpError('TIMEOUT', '请求超时')), timeout)
   return {
     signal: controller?.signal ?? signal ?? undefined,
-    stopped, idleTimeout, activity, pauseIdle,
+    stopped,
+    idleTimeout,
+    activity,
+    pauseIdle,
     check() {
       if (reason) throw reason
     },
@@ -361,7 +364,11 @@ function cancellation(signal: AbortSignal | null | undefined, timeout: number, i
 }
 
 function safeName(value: string) {
-  const name = value.split(/[\\/]/).pop()!.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').trim()
+  const name = value
+    .split(/[\\/]/)
+    .pop()!
+    .replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '')
+    .trim()
   return name === '.' || name === '..' ? '' : name
 }
 
@@ -415,7 +422,7 @@ async function checkDownload(blob: Blob, response: Response, validate?: Download
       throw new HttpError('PARSE', '下载响应不是有效的 JSON', { status, cause })
     }
   }
-  const obj = data && typeof data === 'object' ? data as Record<string, unknown> : {}
+  const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
   const code = typeof obj.code === 'string' || typeof obj.code === 'number' ? obj.code : undefined
   const message = obj.message ?? obj.msg ?? obj.detail ?? obj.title
   if (problem || obj.success === false || obj.error || (Number(code) >= 400 && typeof message === 'string')) {
@@ -440,8 +447,18 @@ export function createHttpClient(defaults: ClientOptions = {}) {
         params: { ...base.params, ...overrides.params }
       }
       const {
-        baseURL, params, meta, timeout = 10000, signal, headers: rawHeaders, responseType = 'json',
-        idleTimeout = 0, progressInterval = 250, onUploadProgress, onDownloadProgress, ...init
+        baseURL,
+        params,
+        meta,
+        timeout = 10000,
+        signal,
+        headers: rawHeaders,
+        responseType = 'json',
+        idleTimeout = 0,
+        progressInterval = 250,
+        onUploadProgress,
+        onDownloadProgress,
+        ...init
       } = opts
       if (signal?.aborted) throw new HttpError('ABORT', '请求已取消')
       for (const [key, value] of Object.entries({ timeout, idleTimeout, progressInterval })) {
@@ -537,8 +554,10 @@ export function createHttpClient(defaults: ClientOptions = {}) {
       head: (path: string, options?: RequestOptions) => request<void>(path, { ...options, method: 'HEAD' }),
       post: <T = unknown>(path: string, body?: unknown, options?: RequestOptions) => request<T>(path, { ...options, method: 'POST', body }),
       put: <T = unknown>(path: string, body?: unknown, options?: RequestOptions) => request<T>(path, { ...options, method: 'PUT', body }),
-      patch: <T = unknown>(path: string, body?: unknown, options?: RequestOptions) => request<T>(path, { ...options, method: 'PATCH', body }),
-      delete: <T = unknown>(path: string, options?: RequestOptions & { body?: unknown }) => request<T>(path, { ...options, method: 'DELETE' }),
+      patch: <T = unknown>(path: string, body?: unknown, options?: RequestOptions) =>
+        request<T>(path, { ...options, method: 'PATCH', body }),
+      delete: <T = unknown>(path: string, options?: RequestOptions & { body?: unknown }) =>
+        request<T>(path, { ...options, method: 'DELETE' }),
       upload: <T = unknown>(path: string, body: FormData | Blob, options?: RequestOptions) =>
         request<T>(path, { ...options, method: 'POST', body })
     }

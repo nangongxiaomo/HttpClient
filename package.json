@@ -1,10 +1,10 @@
 {
-  "name": "kiosk-fetch-client",
+  "name": "fetch-http-client",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --strict --target ES2018 --lib ES2020,DOM,DOM.Iterable --module ESNext --moduleResolution Bundler --declaration --outDir dist HttpClient.ts kiosk.ts",
+    "build": "tsc --strict --target ES2018 --lib ES2020,DOM,DOM.Iterable --module ESNext --moduleResolution Bundler --declaration --outDir dist HttpClient.ts",
     "test": "npm run build && node --test HttpClient.test.mjs"
   },
   "devDependencies": {
