@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { createHttpClient, HttpError, buildURL } from './dist/HttpClient.js'
-import { createKioskClients } from './dist/kiosk.js'
 
 const basicProgress = ({ loaded, total, percent }) => ({ loaded, total, percent })
 const json = data => new Response(JSON.stringify(data))
@@ -10,7 +9,7 @@ const fails = type => error => error instanceof HttpError && error.type === type
 
 test('URL 拼接、数组、特殊字符、查询和 hash', () => {
   assert.equal(
-    buildURL('./offline/', '/x.json?z=1#title', {
+    buildURL('./api/', '/x.json?z=1#title', {
       q: 'A &中',
       tags: [1, 2],
       empty: null,
@@ -18,7 +17,7 @@ test('URL 拼接、数组、特殊字符、查询和 hash', () => {
       show: false,
       count: 0
     }),
-    './offline/x.json?z=1&q=A%20%26%E4%B8%AD&tags=1&tags=2&show=false&count=0#title'
+    './api/x.json?z=1&q=A%20%26%E4%B8%AD&tags=1&tags=2&show=false&count=0#title'
   )
   assert.equal(buildURL('https://a.test/api', 'https://b.test/path'), 'https://b.test/path')
 })
@@ -41,8 +40,8 @@ test('真实 HTTP 请求、文件上传和响应体超时', async t => {
   })
   const baseURL = 'http://127.0.0.1:' + server.address().port
   const client = createHttpClient({ baseURL, headers: { 'Content-Type': 'application/json' } })
-  const result = await client.post('echo', { name: '门店' })
-  assert.equal(result.body, '{"name":"门店"}')
+  const result = await client.post('echo', { name: '示例' })
+  assert.equal(result.body, '{"name":"示例"}')
   const form = new FormData()
   form.append('file', new Blob(['sample']), 'file.txt')
   const upload = await client.upload('upload', form)
@@ -391,7 +390,7 @@ test('HTTP、网络异常和静默日志互不覆盖', async () => {
   const errors = []
   const client = createHttpClient({
     fetcher: async url => {
-      if (url === 'offline') throw new TypeError('offline')
+      if (url === 'unreachable') throw new TypeError('unreachable')
       return new Response('Unavailable', { status: 503 })
     },
     onError: error => {
@@ -400,7 +399,7 @@ test('HTTP、网络异常和静默日志互不覆盖', async () => {
     }
   })
   await assert.rejects(client.get('x'), { type: 'HTTP', status: 503, data: 'Unavailable' })
-  await assert.rejects(client.get('offline', { meta: { silent: true } }), fails('NETWORK'))
+  await assert.rejects(client.get('unreachable', { meta: { silent: true } }), fails('NETWORK'))
   assert.deepEqual(errors, ['HTTP'])
 })
 
@@ -444,45 +443,4 @@ test('异步拦截器超时后不再发送请求', async () => {
   resume()
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(sent, false)
-})
-
-const device = { iotserverForDevice: 'https://kiosk.test/', projectCode: 'p1', activationCode: 'demo' }
-const kiosk = fetcher =>
-  createKioskClients({
-    getDevice: () => device,
-    sign: (a, p, ts) => [a, p, ts].join('-'),
-    fetcher
-  })
-
-test('在线签名、解包和跨源保护', async () => {
-  const calls = []
-  const { apiClient } = kiosk(async (url, init) => {
-    calls.push([url, init.headers])
-    return json({ code: 200, data: [1, 2] })
-  })
-  const auth = { meta: { auth: true } }
-  assert.deepEqual(await apiClient.get('/list', auth), [1, 2])
-  const [url, headers] = calls[0]
-  assert.equal(url, 'https://kiosk.test/api/list')
-  assert.equal(headers.get('projectCode'), 'p1')
-  assert.equal(headers.get('sign'), 'demo-p1-' + headers.get('timestrap'))
-  await assert.rejects(apiClient.get('https://mock.test/list', auth), fails('CONFIG'))
-  await assert.rejects(apiClient.get('list', { ...auth, redirect: 'follow' }), fails('CONFIG'))
-  assert.equal(calls.length, 1)
-})
-
-test('离线模型合并、资源前缀、手写原始响应和业务异常', async () => {
-  const { jsonClient, apiClient } = kiosk(async url => {
-    if (url.endsWith('/error')) return json({ code: 401, msg: '请求无效' })
-    if (url.endsWith('/hand')) return json(['原始结果'])
-    if (url.endsWith('/bad')) return json({ code: 200, data: {} })
-    assert.equal(url, './static/offline/JSON/list.json')
-    return json({ code: 200, data: [{ content: { img: '/a.jpg?v=2', url: 'https://cdn.test/b.jpg' }, entryCode: 'e1', modelCode: 'm1' }] })
-  })
-  assert.deepEqual(await jsonClient.get('list.json', { meta: { isModel: true } }), [
-    { img: './static/offline/a.jpg?v=2', url: 'https://cdn.test/b.jpg', entryCode: 'e1', modelCode: 'm1', machineCodeList: null }
-  ])
-  assert.deepEqual(await apiClient.post('hand', {}, { meta: { isWritten: true } }), ['原始结果'])
-  await assert.rejects(apiClient.get('error'), { type: 'BUSINESS', code: 401, message: '请求无效' })
-  await assert.rejects(jsonClient.get('bad', { meta: { isModel: true } }), fails('PARSE'))
 })

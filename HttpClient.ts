@@ -6,9 +6,6 @@ type Param = string | number | boolean
 export type QueryParams = Record<string, Param | readonly Param[] | null | undefined>
 
 export interface RequestMeta {
-  auth?: boolean
-  isModel?: boolean
-  isWritten?: boolean
   silent?: boolean
 }
 
@@ -227,7 +224,7 @@ function trackDownload(response: Response, handler: ProgressHandler | undefined,
 async function sendXHR(ctx: RequestContext, body: XMLHttpRequestBodyInit, init: RequestInit, task: Task) {
   const { method, url, headers, signal, options } = ctx
   const { credentials, redirect, mode, ...rest } = init
-  // XHR 自动跟随重定向，不能放宽签名请求的 redirect: 'error' 等策略。
+  // XHR 自动跟随重定向，无法执行其他重定向策略。
   if (redirect && redirect !== 'follow') throw new HttpError('CONFIG', 'XHR 只支持 redirect: follow')
   if (credentials === 'omit' || (mode && mode !== 'cors') || Object.values(rest).some(v => v !== undefined)) {
     throw new HttpError('CONFIG', 'XHR 不支持当前 Fetch 配置')
